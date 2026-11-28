@@ -258,6 +258,10 @@ const SYMS = ["星星","太陽","月亮","十字","動物","植物","武器","�
 const TW = {lat:25.03, lon:121.56}, TW_AREA = 36193;
 const flagSrc = id => `flags/${id}.svg`;
 const byId = Object.fromEntries(COUNTRIES.map(c=>[c.id,c]));
+/* 橫跨歐亞兩洲的國家：篩選歐洲或亞洲都會出現 */
+["ru","kz","tr"].forEach(id=>{ if(byId[id]) byId[id].conts=["歐洲","亞洲"]; });
+const inC = (c,k) => (c.conts||[c.cont]).includes(k);
+const contLabel = c => c.conts ? "歐洲、亞洲（橫跨兩洲）" : c.cont;
 
 function haversine(a,b){const R=6371,r=Math.PI/180;const dLat=(b.lat-a.lat)*r,dLon=(b.lon-a.lon)*r;
   const h=Math.sin(dLat/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.sqrt(h));}
@@ -300,6 +304,15 @@ function hideTip(){ tip.style.display='none'; }
 
 /* ========= 地圖元件 ========= */
 const FEAT = topojson.feature(WORLD, WORLD.objects.countries).features;
+let MAP_SEQ = 0;
+/* 歐亞分界線（[經度, 緯度]，由北往南）：
+   ural＝烏拉山脈接烏拉爾河，再經裏海；bosporus＝博斯普魯斯海峽、馬爾馬拉海、達達尼爾海峽 */
+const SPLIT_LINES = {
+  ural: [[72,85],[72,77],[69.5,72],[66.2,69],[65,67.5],[63,65.5],[59.5,64],[59,62],[59.3,60],[59.5,58],[59.3,56],[59,54.5],
+         [58.6,52],[57,51.4],[55.1,51.8],[53,51.4],[51.4,51.2],[51.6,49],[51.9,47.1],[51.9,46.8],[50,45.5],[49.5,40],[49.5,30]],
+  bosporus: [[29.15,43],[29.1,41.25],[29.02,41],[28,40.78],[27.2,40.6],[26.65,40.35],[26.2,40.05],[25.9,39.5],[25.9,35]]
+};
+const SPLIT = {ru:"ural", kz:"ural", tr:"bosporus"};
 function makeMap(el,{onClick,hover=true,showMarkers=true}={}){
   const W=1000,H=520;
   const proj=d3.geoNaturalEarth1().fitExtent([[6,6],[W-6,H-6]],{type:"Sphere"});
@@ -308,14 +321,33 @@ function makeMap(el,{onClick,hover=true,showMarkers=true}={}){
   const g=svg.append('g');
   g.append('path').datum({type:"Sphere"}).attr('d',path).attr('fill','var(--sea)');
   g.append('path').datum(d3.geoGraticule10()).attr('d',path).attr('fill','none').attr('stroke','#fff').attr('stroke-width',.4).attr('opacity',.6).attr('vector-effect','non-scaling-stroke');
-  const paths=g.selectAll('path.country').data(FEAT).join('path')
-    .attr('class',d=>'country'+(byId[d.id]?' ours':'')).attr('d',path)
-    .attr('fill',d=>byId[d.id]?CONT_HEX[byId[d.id].cont]:'#e6e0d0');
+  /* 橫跨歐亞的國家：用分界線切成兩塊，西邊歐洲色、東邊亞洲色 */
+  const uid = 'm'+(++MAP_SEQ), defs = g.append('defs');
+  Object.entries(SPLIT_LINES).forEach(([k,line])=>{
+    const pts=line.map(p=>proj(p)), first=pts[0], last=pts[pts.length-1];
+    const D = poly => 'M'+poly.map(p=>p.join(',')).join('L')+'Z';
+    // 東邊（亞洲）
+    const asia=defs.append('clipPath').attr('id',`${uid}-${k}-as`).attr('clipPathUnits','userSpaceOnUse');
+    asia.append('path').attr('d',D([[first[0],-50],...pts,[last[0],H+50],[W+50,H+50],[W+50,-50]]));
+    // 西邊（歐洲）；ural 另外把跨過 180 度、畫在最左邊的楚科奇半島留給亞洲
+    const eu=defs.append('clipPath').attr('id',`${uid}-${k}-eu`).attr('clipPathUnits','userSpaceOnUse');
+    if(k==='ural'){
+      const xe=proj([-168,60])[0], yc=proj([0,45])[1];
+      asia.append('rect').attr('x',-50).attr('y',-50).attr('width',xe+50).attr('height',yc+50);
+      eu.append('path').attr('d',D([[xe,-50],[first[0],-50],...pts,[last[0],H+50],[-50,H+50],[-50,yc],[xe,yc]]));
+    } else eu.append('path').attr('d',D([[-50,-50],[first[0],-50],...pts,[last[0],H+50],[-50,H+50]]));
+  });
+  const items = FEAT.flatMap(f=>{ const s=SPLIT[f.id];
+    return s ? [{f,pc:"歐洲",clip:`url(#${uid}-${s}-eu)`},{f,pc:"亞洲",clip:`url(#${uid}-${s}-as)`}] : [{f,pc:byId[f.id]?byId[f.id].cont:null}]; });
+  const paths=g.selectAll('path.country').data(items).join('path')
+    .attr('class',d=>'country'+(byId[d.f.id]?' ours':'')).attr('d',d=>path(d.f))
+    .attr('clip-path',d=>d.clip||null)
+    .attr('fill',d=>d.pc?CONT_HEX[d.pc]:'#e6e0d0');
   const small = COUNTRIES.filter(c=>{const f=FEAT.find(x=>x.id===c.id);return !f || path.area(f)<6;});
   const markers=g.selectAll('circle.marker').data(showMarkers?small:[]).join('circle').attr('class','marker')
     .attr('r',3.2).attr('fill',c=>CONT_HEX[c.cont])
     .attr('cx',c=>proj([c.latlng[1],c.latlng[0]])[0]).attr('cy',c=>proj([c.latlng[1],c.latlng[0]])[1]);
-  const cOf = d => d.zh ? d : byId[d.id];
+  const cOf = d => d.zh ? d : byId[d.f.id];
   function bind(sel){
     sel.on('mousemove',(e,d)=>{const c=cOf(d); if(c&&hover) showTip(e,c); })
        .on('mouseleave',hideTip)
@@ -336,8 +368,8 @@ function makeMap(el,{onClick,hover=true,showMarkers=true}={}){
   el.appendChild(lg);
   return {
     paths, markers,
-    dim(cont){ paths.classed('dim',d=>cont&&byId[d.id]&&byId[d.id].cont!==cont); markers.classed('dim',c=>cont&&c.cont!==cont); },
-    mark(id,cls){ paths.filter(d=>d.id===id).classed(cls,true); markers.filter(c=>c.id===id).attr('r',7).classed(cls,true).attr('fill',cls==='hit'?'var(--ok)':cls==='miss'?'var(--no)':'var(--accent)'); },
+    dim(cont){ paths.classed('dim',d=>cont&&byId[d.f.id]&&d.pc!==cont); markers.classed('dim',c=>cont&&!inC(c,cont)); },
+    mark(id,cls){ paths.filter(d=>d.f.id===id).classed(cls,true); markers.filter(c=>c.id===id).attr('r',7).classed(cls,true).attr('fill',cls==='hit'?'var(--ok)':cls==='miss'?'var(--no)':'var(--accent)'); },
     clear(){ paths.classed('hit miss target',false); markers.classed('hit miss target',false).attr('fill',c=>CONT_HEX[c.cont]).attr('r',3.2); },
     zoomTo(c){ const f=FEAT.find(x=>x.id===c.id); let [[x0,y0],[x1,y1]]= f? path.bounds(f) : (()=>{const p=proj([c.latlng[1],c.latlng[0]]);return [[p[0]-20,p[1]-20],[p[0]+20,p[1]+20]]})();
       const k=Math.min(8,0.5/Math.max((x1-x0)/W,(y1-y0)/H)); const tx=W/2-k*(x0+x1)/2, ty=H/2-k*(y0+y1)/2;
@@ -347,13 +379,13 @@ function makeMap(el,{onClick,hover=true,showMarkers=true}={}){
 }
 
 /* ========= 地圖頁 ========= */
-const mainMap = makeMap(document.getElementById('mainMap'),{onClick:c=>openDetail(c.id,COUNTRIES.filter(x=>!mapCont||x.cont===mapCont))});
+const mainMap = makeMap(document.getElementById('mainMap'),{onClick:c=>openDetail(c.id,COUNTRIES.filter(x=>!mapCont||inC(x,mapCont)))});
 let mapCont = null;
 (function(){
   const box=document.getElementById('mapFilters');
   [{k:null,hex:null}].concat(CONTS).forEach(c=>{
     const b=document.createElement('button'); b.className='chip'+(c.k===null?' on':'');
-    b.innerHTML = c.k? `<span class="dot" style="background:${c.hex}"></span>${c.k}（${COUNTRIES.filter(x=>x.cont===c.k).length}）` : `全世界（${COUNTRIES.length}）`;
+    b.innerHTML = c.k? `<span class="dot" style="background:${c.hex}"></span>${c.k}（${COUNTRIES.filter(x=>inC(x,c.k)).length}）` : `全世界（${COUNTRIES.length}）`;
     b.onclick=()=>{ mapCont=c.k; box.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x===b)); mainMap.dim(mapCont); };
     box.appendChild(b);
   });
@@ -381,7 +413,7 @@ document.getElementById('hideNames').onclick=e=>{wf.hide=!wf.hide;e.currentTarge
 const CONT_ORDER = Object.fromEntries(CONTS.map((c,i)=>[c.k,i]));
 function wallList(){
   let L = COUNTRIES.filter(c=>{
-    if(wf.cont && c.cont!==wf.cont) return false;
+    if(wf.cont && !inC(c,wf.cont)) return false;
     if(wf.q && !(c.zh+c.zhFull+c.en+c.id+(c.id==="tw"?"台灣臺灣":"")).toLowerCase().includes(wf.q)) return false;
     for(const k of wf.colors) if(!c.flagColors.includes(k)) return false;
     for(const k of wf.syms) if(!c.flagSymbols.includes(k)) return false;
@@ -424,7 +456,7 @@ function renderDetail(){
       <div class="dname"><h2>${esc(c.zh)}</h2><small>${esc(c.en.toUpperCase())}</small></div>
       <div class="dfull">${esc(c.zhFull)}</div>
       <div class="facts">
-        <div class="fact"><small>所在洲</small><div><span class="dot" style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${CONT_HEX[c.cont]};margin-right:6px"></span>${esc(c.cont)}</div></div>
+        <div class="fact"><small>所在洲</small><div><span class="dot" style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${CONT_HEX[c.cont]};margin-right:6px"></span>${esc(contLabel(c))}</div></div>
         <div class="fact"><small>首都</small><div>${esc(c.capital)}</div></div>
         <div class="fact"><small>主要語言</small><div>${esc(c.languages)}</div></div>
         <div class="fact"><small>面積</small><div>${ar.km} 平方公里</div></div>
@@ -484,7 +516,7 @@ const gameState = {type:"flag2name",started:false};
 })();
 function gamePool(){
   const scope=document.getElementById('gScope').value, lv=document.getElementById('gLevel').value;
-  let P = COUNTRIES.filter(c=>!scope||c.cont===scope);
+  let P = COUNTRIES.filter(c=>!scope||inC(c,scope));
   const min = lv==="easy"?600000: lv==="mid"?60000:0;
   let Q = P.filter(c=>c.area>=min || c.id==="tw");
   if(Q.length<8) Q=[...P].sort((a,b)=>b.area-a.area).slice(0,Math.min(P.length,12));
@@ -538,7 +570,7 @@ function findGame(pool){
     if(locked) return; const ans=Qs[i]; locked=true; const ok=c.id===ans.id; if(ok)score++;
     gameMap.mark(c.id, ok?'hit':'miss'); if(!ok){ gameMap.mark(ans.id,'target'); gameMap.zoomTo(ans); }
     const fb=document.getElementById('fb'); fb.className='fb '+(ok?'ok':'no');
-    fb.innerHTML= ok?`🎉 答對了！這裡就是${esc(ans.zh)}！`:`你點的是 ${esc(c.zh)}，${esc(ans.zh)}在閃爍的地方（${esc(ans.cont)}）`;
+    fb.innerHTML= ok?`🎉 答對了！這裡就是${esc(ans.zh)}！`:`你點的是 ${esc(c.zh)}，${esc(ans.zh)}在閃爍的地方（${esc(contLabel(ans))}）`;
     setScore(`第 <em>${i+1}</em>/${N} 題　得分 <em>${score}</em>`);
     const nx=document.getElementById('nx'); nx.disabled=false; nx.textContent=i===N-1?'看成績 →':'下一題 →'; }});
   function show(){ locked=false; const ans=Qs[i]; gameMap.clear(); gameMap.reset();
